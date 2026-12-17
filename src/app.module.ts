@@ -32,7 +32,9 @@ import { ReportsModule } from './reports/reports.module';
         password: config.get<string>('DB_PASSWORD', ''),
         database: config.get<string>('DB_NAME', 'hfcl_db'),
         entities: [__dirname + '/**/*.entity{.ts,.js}'],
-        synchronize: true,
+        // Off unless DB_SYNCHRONIZE=true: on servers the schema comes from scripts/sql/initial-setup.sql
+        // and the DB user may only have SELECT/INSERT/UPDATE/DELETE rights.
+        synchronize: config.get<string>('DB_SYNCHRONIZE', 'false') === 'true',
         logging: false, //config.get<string>('NODE_ENV') === 'development',
       }),
     }),
