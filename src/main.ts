@@ -8,10 +8,20 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.enableShutdownHooks();
 
+  // CORS_ORIGINS: comma-separated allowlist, e.g. http://172.20.161.106:3000.
+  // localhost origins stay allowed so testing stations (whose client runs on the
+  // station itself) and local dev keep working. Empty = allow any origin.
+  const corsOrigins = (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const localhostOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
   app.enableCors({
-    // Reflect the browser's Origin so credentialed requests can be made from
-    // any LAN client (or other origin) without a fixed allowlist.
-    origin: true,
+    origin: corsOrigins.length
+      ? (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) =>
+        callback(null, !origin || corsOrigins.includes(origin) || localhostOrigin.test(origin))
+      : true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS','PUT'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true,
