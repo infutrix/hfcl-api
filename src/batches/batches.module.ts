@@ -27,6 +27,9 @@ import { FiberTestEventBackfillService } from './fiber-test-event-backfill.servi
 import { BatchCableWavelengthTestingController } from './batch-cable-wavelength-testing.controller';
 import { BatchCableWavelengthTestingService } from './batch-cable-wavelength-testing.service';
 import { FiberTestImageStorage } from './fiber-test-image.storage';
+import { Plant } from '../plants/entities/plant.entity';
+import { Customer } from '../customers/entities/customer.entity';
+import { CableType } from '../cable-profiles/entities/cable-type.entity';
 
 @Module({
     imports: [
@@ -43,6 +46,9 @@ import { FiberTestImageStorage } from './fiber-test-image.storage';
             FiberTestEvent,
             FiberTestEventReading,
             CableProfileWavelengthConfig,
+            Plant,
+            Customer,
+            CableType,
         ]),
         AuditModule,
     ],

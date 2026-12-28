@@ -56,7 +56,7 @@ const RESULT_COUNTS = `COUNT(*) AS tests,
     COALESCE(SUM(e.result = 'NO_READING'), 0) AS no_reading,
     COALESCE(SUM(e.attempt > 1), 0) AS retests`;
 
-const SESSION_SELECT = `bcp.id, bcp.batch_name, bcp.drum_number, bcp.fiber_type, bcp.status,
+const SESSION_SELECT = `bcp.id, bcp.batch_name, bcp.fiber_type, bcp.status,
     bcp.created_at, bcp.modified_at, bcp.cable_profile_id, bcp.otdr_length_km,
     b.batch_name AS batch, cp.name AS cable_profile_name, ct.name AS cable_type_name,
     c.name AS customer_name, p.plant_name, s.name AS sfg_stage_name,
@@ -602,9 +602,9 @@ export class ReportsService {
         if (search) {
             const like = `%${search.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
             conditions.push(
-                '(bcp.batch_name LIKE ? OR bcp.drum_number LIKE ? OR b.batch_name LIKE ? OR cp.name LIKE ? OR c.name LIKE ?)',
+                '(bcp.batch_name LIKE ? OR b.batch_name LIKE ? OR cp.name LIKE ? OR c.name LIKE ?)',
             );
-            params.push(like, like, like, like, like);
+            params.push(like, like, like, like);
         }
         if (q.from || q.to) {
             const range = resolveRange(q.from ?? q.to!, q.to ?? q.from!);
@@ -744,7 +744,6 @@ export class ReportsService {
                 id: bcp.id,
                 batch_name: bcp.batch_name,
                 batch: bcp.batch?.batch ?? null,
-                drum_number: bcp.drum_number,
                 fiber_type: bcp.fiber_type,
                 status: bcp.status,
                 created_at: bcp.created_at,
@@ -848,7 +847,6 @@ export class ReportsService {
             id: num(r.id),
             batch_name: String(r.batch_name ?? ''),
             batch: (r.batch as string | null) ?? null,
-            drum_number: (r.drum_number as string | null) ?? null,
             fiber_type: (r.fiber_type as string | null) ?? null,
             status: num(r.status),
             created_at: (r.created_at as Date | null) ?? null,
@@ -1266,7 +1264,7 @@ export class ReportsService {
             ),
             this.query(
                 `SELECT e.id, e.fiber_number, e.result, e.attempt, e.wavelengths_out_of_range, e.tested_at,
-                    e.batch_cable_profile_id, bcp.batch_name, bcp.drum_number,
+                    e.batch_cable_profile_id, bcp.batch_name,
                     u.first_name, u.last_name
                 ${EVENT_FROM}
                 LEFT JOIN users u ON u.id = e.tested_by_id
@@ -1348,7 +1346,6 @@ export class ReportsService {
                 tested_at: r.tested_at as Date,
                 batch_cable_profile_id: numOrNull(r.batch_cable_profile_id),
                 batch_name: (r.batch_name as string | null) ?? null,
-                drum_number: (r.drum_number as string | null) ?? null,
                 tested_by: personName(r.first_name, r.last_name),
             })),
         };

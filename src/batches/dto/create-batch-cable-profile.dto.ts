@@ -36,10 +36,14 @@ export class CreateBatchCableProfileDto {
     @IsInt()
     stage_id?: number;
 
-    @ApiProperty({ example: 'D-001', description: 'Drum number' })
+    /**
+     * Deprecated and ignored: the batch number is the drum number. Still accepted so testing-app
+     * builds that send it keep working (the API rejects unknown fields).
+     */
+    @ApiPropertyOptional({ deprecated: true, description: 'Ignored. The batch number is the drum number.' })
+    @IsOptional()
     @IsString()
-    @IsNotEmpty()
-    drum_number: string;
+    drum_number?: string;
 
     @ApiProperty({ example: 'Single Mode', description: 'Fiber type' })
     @IsString()

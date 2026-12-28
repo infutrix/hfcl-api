@@ -310,19 +310,19 @@ async function seedSession(
 ) {
     const code = String(index + 1).padStart(4, '0');
     const batchName = `${DEMO_PREFIX}26-B${code}`;
-    const drum = `${DEMO_PREFIX}DRM-${code}`;
     const customerId = refs.customerIds.length ? pick(refs.customerIds) : null;
     const created = sqlTime(new Date(plan.start.getTime() - between(5, 30) * 60_000));
 
     const batch = await ds.query(
-        `INSERT INTO batches (plant_id, customer_id, batch_name, drum_number, fiber_type, status, created_at, modified_at)
-        VALUES (?, ?, ?, ?, 'SM', 1, ?, ?)`,
-        [refs.plantId, customerId, batchName, drum, created, created],
+        `INSERT INTO batches (plant_id, customer_id, sfg_stage_id, cable_type_id, cable_profile_id, batch_name,
+            fiber_type, status, deleted, created_at, modified_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'G.652 D', 1, 0, ?, ?)`,
+        [refs.plantId, customerId, refs.stageId, plan.profile.cable_type_id, plan.profile.id, batchName, created, created],
     );
     const session = await ds.query(
         `INSERT INTO batch_cable_profiles (plant_id, batch_id, batch_name, cable_type_id, cable_profile_id, otdr_device_id,
-            otdr_length_km, operator_id, customer_id, sfg_stage_id, drum_number, fiber_type, status, deleted, created_at, modified_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Single Mode', 0, 0, ?, ?)`,
+            otdr_length_km, operator_id, customer_id, sfg_stage_id, fiber_type, status, deleted, created_at, modified_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'G.652 D', 0, 0, ?, ?)`,
         [
             refs.plantId,
             batch.insertId,
@@ -334,7 +334,6 @@ async function seedSession(
             plan.tester.id!,
             customerId,
             refs.stageId,
-            drum,
             created,
             created,
         ],

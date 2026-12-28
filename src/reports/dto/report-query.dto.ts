@@ -60,7 +60,7 @@ export class BatchReportQueryDto extends ReportScopeQueryDto {
     @Matches(DATE_PATTERN, { message: `to ${DATE_MESSAGE}` })
     to?: string;
 
-    @ApiPropertyOptional({ description: 'Matches batch name, drum number, cable profile or customer.' })
+    @ApiPropertyOptional({ description: 'Matches batch number, cable profile or customer.' })
     @IsOptional()
     @IsString()
     @MaxLength(100)

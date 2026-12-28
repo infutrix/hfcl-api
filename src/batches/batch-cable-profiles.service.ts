@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { BatchCableProfile, BatchCableProfileStatus } from './entities/batch-cable-profile.entity';
@@ -36,7 +36,8 @@ export class BatchCableProfilesService {
         private readonly batchFiberTestingService: BatchFiberTestingService,
     ) { }
 
-    async create(dto: CreateBatchCableProfileDto, actor?: User | null): Promise<BatchCableProfile> {
+    async create(input: CreateBatchCableProfileDto, actor?: User | null): Promise<BatchCableProfile> {
+        const dto = await this.applyBatchConfig(input);
         const actorId = actor?.id;
         const plantId = actor?.plant?.id ?? null;
         let cable_type: CableType | null | undefined;
@@ -89,7 +90,6 @@ export class BatchCableProfilesService {
         }
 
         const row = this.batchCableProfileRepository.create({
-            drum_number: dto.drum_number,
             fiber_type: dto.fiber_type,
             batch: batchRef,
             batch_name,
@@ -161,7 +161,6 @@ export class BatchCableProfilesService {
         const row = await this.findOne(id);
         const oldValues = { ...row };
 
-        if (dto.drum_number !== undefined) row.drum_number = dto.drum_number;
         if (dto.fiber_type !== undefined) row.fiber_type = dto.fiber_type;
 
         if (dto.batch_id !== undefined) {
@@ -278,6 +277,45 @@ export class BatchCableProfilesService {
             entity_name: 'batch_cable_profiles',
             entity_id: id,
         });
+    }
+
+    /**
+     * A batch carries its testing configuration (SFG stage, cable profile, customer, fiber type),
+     * set by an admin. The session takes those values; a request that names different ones is
+     * rejected rather than opening a session that does not match its batch.
+     */
+    private async applyBatchConfig(dto: CreateBatchCableProfileDto): Promise<CreateBatchCableProfileDto> {
+        if (dto.batch_id == null) return dto;
+        const batch = await this.batchRepository.findOne({
+            where: { id: dto.batch_id, deleted: false },
+            relations: { sfg_stage: true, cable_profile: true, customer: true },
+        });
+        if (!batch) throw new NotFoundException(`Batch #${dto.batch_id} not found`);
+
+        const resolved = { ...dto };
+        const pick = (field: string, preset: number | undefined, requested: number | undefined) => {
+            if (preset == null) return requested;
+            // 0 is what older testing-app builds send for "none".
+            if (requested && requested !== preset) {
+                throw new BadRequestException(
+                    `Batch "${batch.batch}" is set up with a different ${field}. Reload the batch and try again.`,
+                );
+            }
+            return preset;
+        };
+        resolved.stage_id = pick('SFG stage', batch.sfg_stage?.id, dto.stage_id);
+        resolved.cable_profile_id = pick('cable profile', batch.cable_profile?.id, dto.cable_profile_id);
+        resolved.customer_id = pick('customer', batch.customer?.id, dto.customer_id);
+
+        if (batch.fiber_type) {
+            if (dto.fiber_type && dto.fiber_type !== batch.fiber_type) {
+                throw new BadRequestException(
+                    `Batch "${batch.batch}" is set up with fiber type ${batch.fiber_type}. Reload the batch and try again.`,
+                );
+            }
+            resolved.fiber_type = batch.fiber_type;
+        }
+        return resolved;
     }
 
     private async findExistingBySessionKeys(

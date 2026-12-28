@@ -100,7 +100,8 @@ export class CableProfilesService {
     async findAll(): Promise<CableProfile[]> {
         const profiles = await this.cableProfileRepository.find({
             order: { id: 'ASC' },
-            relations: ['wavelength_configs'],
+            // cable_type lets the admin batch form offer only the profiles of the chosen type.
+            relations: ['wavelength_configs', 'cable_type'],
         });
         return profiles.map((p) => this.withColorProfile(p));
     }
@@ -108,7 +109,7 @@ export class CableProfilesService {
     async findOne(id: number): Promise<CableProfile> {
         const profile = await this.cableProfileRepository.findOne({
             where: { id },
-            relations: ['wavelength_configs','wavelength_configs.cable_wavelength'],
+            relations: ['wavelength_configs', 'wavelength_configs.cable_wavelength', 'cable_type'],
         });
         if (!profile) throw new NotFoundException(`Cable Profile #${id} not found`);
         return this.withColorProfile(profile);

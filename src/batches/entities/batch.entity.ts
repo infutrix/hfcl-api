@@ -11,7 +11,14 @@ import {
 import { User } from '../../users/entities/user.entity';
 import { Plant } from 'src/plants/entities/plant.entity';
 import { Customer } from 'src/customers/entities/customer.entity';
+import { CableType } from 'src/cable-profiles/entities/cable-type.entity';
+import { CableProfile } from 'src/cable-profiles/entities/cable-profile.entity';
+import { SfgStage } from './sfg-stage.entity';
 
+/**
+ * A batch is created by an admin with its whole testing configuration preset. The batch number
+ * is also the drum number. Testers pick the batch and only choose the OTDR device and vernier.
+ */
 @Entity('batches')
 export class Batch {
     @PrimaryGeneratedColumn()
@@ -20,18 +27,31 @@ export class Batch {
     @Index()
     @ManyToOne(() => Plant, { nullable: true, onDelete: 'SET NULL' })
     @JoinColumn({ name: 'plant_id' })
-    plant: Plant;
+    plant: Plant | null;
 
     @Index()
     @ManyToOne(() => Customer, { nullable: true, onDelete: 'SET NULL' })
     @JoinColumn({ name: 'customer_id' })
-    customer: Customer;
+    customer: Customer | null;
 
+    @Index()
+    @ManyToOne(() => SfgStage, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'sfg_stage_id' })
+    sfg_stage: SfgStage | null;
+
+    @Index()
+    @ManyToOne(() => CableType, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'cable_type_id' })
+    cable_type: CableType | null;
+
+    @Index()
+    @ManyToOne(() => CableProfile, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'cable_profile_id' })
+    cable_profile: CableProfile | null;
+
+    /** Batch number, which is also the drum number. */
     @Column({ name: 'batch_name', type: 'varchar', length: 150 })
     batch: string;
-
-    @Column({ name: 'drum_number', type: 'varchar' })
-    drum_number: string;
 
     @Column({ name: 'fiber_type', type: 'varchar' })
     fiber_type: string;
@@ -39,9 +59,22 @@ export class Batch {
     @Column({ name: 'status', type: 'boolean', default: true })
     status: boolean;
 
+    @Column({ name: 'deleted', type: 'boolean', default: false })
+    deleted: boolean;
+
     @CreateDateColumn({ name: 'created_at' })
     created_at: Date;
 
     @UpdateDateColumn({ name: 'modified_at' })
     modified_at: Date;
+
+    @Index()
+    @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'created_by_id' })
+    created_by: User | null;
+
+    @Index()
+    @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'modified_by_id' })
+    modified_by: User | null;
 }

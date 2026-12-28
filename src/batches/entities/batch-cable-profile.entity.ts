@@ -86,9 +86,6 @@ export class BatchCableProfile {
     physical_params: BatchPhysicalParams | null;
 
     @Column({ type: 'varchar' })
-    drum_number: string;
-
-    @Column({ type: 'varchar' })
     fiber_type: string;
 
     @Column({
