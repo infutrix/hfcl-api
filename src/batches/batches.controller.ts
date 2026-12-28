@@ -57,12 +57,47 @@ export class BatchesController {
     @Get('search')
     @ApiOperation({
         summary: 'Search active batches, a page at a time',
-        description: 'Newest first. q matches part of the batch number. Used by the tester batch picker.',
+        description:
+            'Newest first. q matches part of the batch number. scope=mine (default) is the batches the ' +
+            'tester picked up; scope=available is the fully set-up batches nobody has picked up yet.',
     })
     @ApiResponse({ status: 200, description: '{ items, total, page, limit, has_more }' })
     @ApiResponse({ status: 401, description: 'Unauthorized.' })
-    async search(@Query() query: BatchSearchQueryDto): Promise<BatchSearchResponse<Batch>> {
-        return this.batchesService.search(query);
+    async search(
+        @Query() query: BatchSearchQueryDto,
+        @CurrentUser() user: User | null,
+    ): Promise<BatchSearchResponse<Batch>> {
+        return this.batchesService.search(query, user);
+    }
+
+    @Post(':id/pick')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({
+        summary: 'Pick up a batch for testing',
+        description:
+            'Assigns the batch to the logged-in tester and opens their pending session on it. ' +
+            'No other tester can test it until an admin releases it.',
+    })
+    @ApiParam({ name: 'id', type: Number, description: 'Numeric ID of the batch' })
+    @ApiResponse({ status: 200, description: 'Batch picked up.', type: Batch })
+    @ApiResponse({ status: 400, description: 'Batch is inactive or not fully set up.' })
+    @ApiResponse({ status: 401, description: 'Unauthorized.' })
+    @ApiResponse({ status: 404, description: 'Batch not found.' })
+    @ApiResponse({ status: 409, description: 'Another tester already picked up the batch.' })
+    async pick(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: User | null): Promise<Batch> {
+        return this.batchesService.pick(id, user);
+    }
+
+    @Post(':id/release')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({ summary: 'Release a picked-up batch so any tester can pick it up (admin only)' })
+    @ApiParam({ name: 'id', type: Number, description: 'Numeric ID of the batch' })
+    @ApiResponse({ status: 200, description: 'Batch released.', type: Batch })
+    @ApiResponse({ status: 401, description: 'Unauthorized.' })
+    @ApiResponse({ status: 403, description: 'Not an admin.' })
+    @ApiResponse({ status: 404, description: 'Batch not found.' })
+    async release(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: User | null): Promise<Batch> {
+        return this.batchesService.release(id, user);
     }
 
     @Get(':id')

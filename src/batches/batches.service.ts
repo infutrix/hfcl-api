@@ -6,8 +6,10 @@ import {
     NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Batch } from './entities/batch.entity';
+import { In, Repository } from 'typeorm';
+import { Batch, BatchTestingSummary } from './entities/batch.entity';
+import { BatchCableProfile } from './entities/batch-cable-profile.entity';
+import { BatchFiberTesting } from './entities/batch-fiber-testing.entity';
 import { SfgStage } from './entities/sfg-stage.entity';
 import { CreateBatchDto } from './dto/create-batch.dto';
 import { UpdateBatchDto } from './dto/update-batch.dto';
@@ -20,6 +22,8 @@ import { CableType } from '../cable-profiles/entities/cable-type.entity';
 import { CableProfile } from '../cable-profiles/entities/cable-profile.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
+import { BatchCableProfilesService } from './batch-cable-profiles.service';
+import { claimBatchForTester } from './batch-claim.util';
 
 const BATCH_RELATIONS = {
     plant: true,
@@ -49,7 +53,12 @@ export class BatchesService {
         private readonly cableTypeRepository: Repository<CableType>,
         @InjectRepository(CableProfile)
         private readonly cableProfileRepository: Repository<CableProfile>,
+        @InjectRepository(BatchCableProfile)
+        private readonly batchCableProfileRepository: Repository<BatchCableProfile>,
+        @InjectRepository(User)
+        private readonly userRepository: Repository<User>,
         private readonly auditService: AuditService,
+        private readonly batchCableProfilesService: BatchCableProfilesService,
     ) { }
 
     async create(dto: CreateBatchDto, actor: User | null): Promise<Batch> {
@@ -82,20 +91,26 @@ export class BatchesService {
 
     /** Every batch that is not deleted, newest first. */
     async findAll(): Promise<Batch[]> {
-        return this.batchRepository.find({
+        const batches = await this.batchRepository.find({
             where: { deleted: false },
-            relations: BATCH_RELATIONS,
+            // assigned_to comes back without the password (User.password is @Exclude()d).
+            relations: { ...BATCH_RELATIONS, assigned_to: true },
             order: { created_at: 'DESC', id: 'DESC' },
         });
+        const summaries = await this.testingSummaries(batches.map((b) => b.id));
+        for (const batch of batches) batch.testing = summaries.get(batch.id);
+        return batches;
     }
 
     /**
-     * Active batches for the tester's batch picker: a page at a time, newest first, optionally
-     * filtered by part of the batch number.
+     * Active batches for the testing app, a page at a time, newest first, optionally filtered by
+     * part of the batch number. scope "mine" is the tester's picked-up batches (the QA dashboard
+     * picker); "available" is what nobody has picked up yet (the testing app dashboard).
      */
-    async search(query: BatchSearchQueryDto): Promise<BatchSearchResponse<Batch>> {
+    async search(query: BatchSearchQueryDto, actor: User | null): Promise<BatchSearchResponse<Batch>> {
         const page = query.page ?? 1;
         const limit = query.limit ?? 10;
+        const scope = query.scope ?? 'mine';
 
         const qb = this.batchRepository
             .createQueryBuilder('b')
@@ -104,8 +119,21 @@ export class BatchesService {
             .leftJoinAndSelect('b.sfg_stage', 'sfg_stage')
             .leftJoinAndSelect('b.cable_type', 'cable_type')
             .leftJoinAndSelect('b.cable_profile', 'cable_profile')
+            // Only the tester's name: never the rest of the user row.
+            .leftJoin('b.assigned_to', 'assigned_to')
+            .addSelect(['assigned_to.id', 'assigned_to.first_name', 'assigned_to.last_name'])
             .where('b.deleted = :deleted', { deleted: false })
             .andWhere('b.status = :status', { status: true });
+
+        if (scope === 'available') {
+            // Testers can only pick batches an admin has fully set up.
+            qb.andWhere('b.assigned_to_id IS NULL')
+                .andWhere('b.sfg_stage_id IS NOT NULL')
+                .andWhere('b.cable_profile_id IS NOT NULL')
+                .andWhere("b.fiber_type <> ''");
+        } else if (!this.isAdmin(actor)) {
+            qb.andWhere('b.assigned_to_id = :testerId', { testerId: actor?.id ?? 0 });
+        }
 
         if (query.q) {
             qb.andWhere('b.batch_name LIKE :q', { q: `%${escapeLike(query.q)}%` });
@@ -124,9 +152,12 @@ export class BatchesService {
     async findOne(id: number): Promise<Batch> {
         const batch = await this.batchRepository.findOne({
             where: { id, deleted: false },
-            relations: BATCH_RELATIONS,
+            // The users come back without the password: User.password is @Exclude()d
+            // and the global ClassSerializerInterceptor strips it.
+            relations: { ...BATCH_RELATIONS, created_by: true, modified_by: true, assigned_to: true },
         });
         if (!batch) throw new NotFoundException(`Batch #${id} not found`);
+        batch.testing = (await this.testingSummaries([id])).get(id);
         return batch;
     }
 
@@ -134,6 +165,19 @@ export class BatchesService {
         const actorId = this.assertAdmin(actor);
         const batch = await this.findOne(id);
         const oldValues = this.toAuditValues(batch);
+
+        // The fiber matrix of a session is built from the cable profile, so a new cable type or
+        // profile needs a new session. Results already saved would be lost: the admin must confirm.
+        const profileChanging =
+            (dto.cable_type_id !== undefined && dto.cable_type_id !== batch.cable_type?.id) ||
+            (dto.cable_profile_id !== undefined && dto.cable_profile_id !== batch.cable_profile?.id);
+        const testedFibers = batch.testing?.tested_fibers ?? 0;
+        if (profileChanging && testedFibers > 0 && !dto.reset_test_data) {
+            throw new ConflictException(
+                `Testing has already started on batch "${batch.batch}": ${testedFibers} fiber(s) tested. ` +
+                    'Changing the cable type or profile deletes those results. Confirm to continue.',
+            );
+        }
 
         if (dto.batch_name !== undefined && dto.batch_name !== batch.batch) {
             await this.assertUniqueBatchName(dto.batch_name, id);
@@ -167,7 +211,97 @@ export class BatchesService {
             old_values: oldValues,
             new_values: dto as unknown as Record<string, unknown>,
         });
+
+        if (profileChanging) {
+            await this.resetTestSessions(batch, actorId);
+        } else {
+            await this.syncSessionConfig(id, dto, actorId);
+        }
         return this.findOne(id);
+    }
+
+    /**
+     * Deletes (soft) the batch's testing sessions and their results after its cable type or profile
+     * changed, then opens a fresh pending session for the tester holding the batch, built on the
+     * new profile. The tester keeps the batch.
+     */
+    private async resetTestSessions(batch: Batch, actorId: number): Promise<void> {
+        const sessions = await this.batchCableProfileRepository.find({
+            where: { batch: { id: batch.id }, deleted: false },
+            select: { id: true },
+        });
+        if (sessions.length > 0) {
+            const ids = sessions.map((s) => s.id);
+            await this.batchCableProfileRepository.update(
+                { id: In(ids) },
+                { deleted: true, modified_by: { id: actorId } as User },
+            );
+            await this.auditService.logAudit({
+                user_id: actorId,
+                action: AuditAction.DELETE,
+                entity_name: 'batch_cable_profiles',
+                entity_id: batch.id,
+                old_values: { batch_id: batch.id, session_ids: ids, tested_fibers: batch.testing?.tested_fibers ?? 0 },
+                new_values: { reason: 'Batch cable type or profile changed' },
+            });
+        }
+
+        if (batch.assigned_to) {
+            const tester = await this.userRepository.findOne({
+                where: { id: batch.assigned_to.id },
+                relations: { plant: true, userRole: true },
+            });
+            if (tester) {
+                await this.batchCableProfilesService.create({ batch_id: batch.id, fiber_type: batch.fiber_type }, tester);
+            }
+        }
+    }
+
+    /**
+     * SFG stage, customer and fiber type do not change the fiber matrix: the open session takes the
+     * new values and keeps its results.
+     */
+    private async syncSessionConfig(batchId: number, dto: UpdateBatchDto, actorId: number): Promise<void> {
+        const patch: Partial<Pick<BatchCableProfile, 'sfg_stage' | 'customer' | 'fiber_type' | 'modified_by'>> = {};
+        if (dto.sfg_stage_id !== undefined) patch.sfg_stage = { id: dto.sfg_stage_id } as SfgStage;
+        if (dto.customer_id !== undefined) patch.customer = { id: dto.customer_id } as Customer;
+        if (dto.fiber_type !== undefined) patch.fiber_type = dto.fiber_type;
+        if (Object.keys(patch).length === 0) return;
+        patch.modified_by = { id: actorId } as User;
+
+        const sessions = await this.batchCableProfileRepository.find({
+            where: { batch: { id: batchId }, deleted: false },
+            select: { id: true },
+        });
+        if (sessions.length === 0) return;
+        await this.batchCableProfileRepository.update({ id: In(sessions.map((s) => s.id)) }, patch);
+    }
+
+    /** Per batch: open sessions and how many fibers have a saved result. */
+    private async testingSummaries(batchIds: number[]): Promise<Map<number, BatchTestingSummary>> {
+        const summaries = new Map<number, BatchTestingSummary>(
+            batchIds.map((id) => [id, { session_count: 0, tested_fibers: 0 }]),
+        );
+        if (batchIds.length === 0) return summaries;
+
+        const rows = await this.batchCableProfileRepository
+            .createQueryBuilder('bcp')
+            .leftJoin(BatchFiberTesting, 'bft', 'bft.batch_cable_profile_id = bcp.id AND bft.testing_counter > 0')
+            .select('bcp.batch_id', 'batch_id')
+            .addSelect('COUNT(DISTINCT bcp.id)', 'session_count')
+            .addSelect('COUNT(bft.id)', 'tested_fibers')
+            .where('bcp.deleted = :deleted', { deleted: false })
+            .andWhere('bcp.batch_id IN (:...batchIds)', { batchIds })
+            .groupBy('bcp.batch_id')
+            .getRawMany<{ batch_id: number; session_count: string; tested_fibers: string }>();
+
+        for (const row of rows) {
+            summaries.set(Number(row.batch_id), {
+                session_count: Number(row.session_count),
+                tested_fibers: Number(row.tested_fibers),
+            });
+        }
+        return summaries;
     }
 
     /** Soft delete: testing sessions keep their link to the batch. */
@@ -183,6 +317,64 @@ export class BatchesService {
             entity_name: 'batches',
             entity_id: id,
         });
+    }
+
+    /**
+     * A tester picks up a batch from the testing app dashboard. Only they can test it from then on,
+     * until an admin releases it. Also opens the tester's pending session on it, so the batch shows
+     * in their tests straight away. Picking up a batch you already have is a no-op.
+     */
+    async pick(id: number, actor: User | null): Promise<Batch> {
+        if (!actor?.id) throw new BadRequestException('Authenticated user is required');
+        const batch = await this.findOne(id);
+        if (!batch.status) {
+            throw new BadRequestException(`Batch "${batch.batch}" is inactive. Ask an admin to activate it.`);
+        }
+        if (!batch.sfg_stage || !batch.cable_profile || !batch.fiber_type) {
+            throw new BadRequestException(
+                `Batch "${batch.batch}" is not fully set up yet. Ask an admin to complete it before testing.`,
+            );
+        }
+
+        const assigned = await claimBatchForTester(this.batchRepository, batch, actor.id);
+        if (assigned) {
+            await this.auditService.logAudit({
+                user_id: actor.id,
+                action: AuditAction.UPDATE,
+                entity_name: 'batches',
+                entity_id: id,
+                old_values: { assigned_to_id: null },
+                new_values: { assigned_to_id: actor.id },
+            });
+        }
+        await this.batchCableProfilesService.create({ batch_id: id, fiber_type: batch.fiber_type }, actor);
+        return this.findOne(id);
+    }
+
+    /** Admin only: frees a picked-up batch so any tester can pick it up again. */
+    async release(id: number, actor: User | null): Promise<Batch> {
+        const actorId = this.assertAdmin(actor);
+        const batch = await this.findOne(id);
+        if (!batch.assigned_to) return batch;
+
+        await this.batchRepository.update(id, {
+            assigned_to: null,
+            assigned_at: null,
+            modified_by: { id: actorId } as User,
+        });
+        await this.auditService.logAudit({
+            user_id: actorId,
+            action: AuditAction.UPDATE,
+            entity_name: 'batches',
+            entity_id: id,
+            old_values: { assigned_to_id: batch.assigned_to.id },
+            new_values: { assigned_to_id: null },
+        });
+        return this.findOne(id);
+    }
+
+    private isAdmin(actor: User | null): boolean {
+        return actor?.userRole?.identifier === UserRoleIdentifier.IT_ADMIN;
     }
 
     /** Returns the admin's user id. */

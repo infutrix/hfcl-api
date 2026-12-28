@@ -18,6 +18,7 @@ import { UserRoleIdentifier } from '../users/user-role.constants';
 
 import { BatchFiberTestingService } from './batch-fiber-testing.service';
 import { batchCableProfileListRelations } from './batch-cable-profile.relations';
+import { claimBatchForTester } from './batch-claim.util';
 
 const batchCableProfileRelations = batchCableProfileListRelations;
 
@@ -37,7 +38,7 @@ export class BatchCableProfilesService {
     ) { }
 
     async create(input: CreateBatchCableProfileDto, actor?: User | null): Promise<BatchCableProfile> {
-        const dto = await this.applyBatchConfig(input);
+        const dto = await this.applyBatchConfig(input, actor ?? null);
         const actorId = actor?.id;
         const plantId = actor?.plant?.id ?? null;
         let cable_type: CableType | null | undefined;
@@ -74,16 +75,38 @@ export class BatchCableProfilesService {
 
         const existing = await this.findExistingBySessionKeys(dto);
         if (existing) {
-            // Fiber type isn't a session key: the tester may correct it on the same session.
+            // A batch has one session (one report). Switching OTDR, or the batch passing to another
+            // tester after an admin release, updates that session instead of opening a new one.
+            const oldValues: Record<string, unknown> = {};
+            const newValues: Record<string, unknown> = {};
+            const patch: Partial<Pick<BatchCableProfile, 'fiber_type' | 'otdr_device' | 'operator'>> = {};
             if (dto.fiber_type && existing.fiber_type !== dto.fiber_type) {
-                await this.batchCableProfileRepository.update(existing.id, { fiber_type: dto.fiber_type });
+                patch.fiber_type = dto.fiber_type;
+                oldValues.fiber_type = existing.fiber_type;
+                newValues.fiber_type = dto.fiber_type;
+            }
+            if (dto.otdr_device_id && existing.otdr_device?.id !== dto.otdr_device_id) {
+                patch.otdr_device = { id: dto.otdr_device_id } as OtdrDevice;
+                oldValues.otdr_device_id = existing.otdr_device?.id ?? null;
+                newValues.otdr_device_id = dto.otdr_device_id;
+            }
+            if (actorId && !this.isAdmin(actor) && existing.operator?.id !== actorId) {
+                patch.operator = { id: actorId } as User;
+                oldValues.operator_id = existing.operator?.id ?? null;
+                newValues.operator_id = actorId;
+            }
+            if (Object.keys(patch).length > 0) {
+                await this.batchCableProfileRepository.update(existing.id, {
+                    ...patch,
+                    ...(actorId ? { modified_by: { id: actorId } as User } : {}),
+                });
                 await this.auditService.logAudit({
                     user_id: actorId,
                     action: AuditAction.UPDATE,
                     entity_name: 'batch_cable_profiles',
                     entity_id: existing.id,
-                    old_values: { fiber_type: existing.fiber_type },
-                    new_values: { fiber_type: dto.fiber_type },
+                    old_values: oldValues,
+                    new_values: newValues,
                 });
             }
             return this.findOne(existing.id);
@@ -279,18 +302,31 @@ export class BatchCableProfilesService {
         });
     }
 
+    private isAdmin(actor: User | null | undefined): boolean {
+        return actor?.userRole?.identifier === UserRoleIdentifier.IT_ADMIN;
+    }
+
     /**
      * A batch carries its testing configuration (SFG stage, cable profile, customer, fiber type),
      * set by an admin. The session takes those values; a request that names different ones is
      * rejected rather than opening a session that does not match its batch.
      */
-    private async applyBatchConfig(dto: CreateBatchCableProfileDto): Promise<CreateBatchCableProfileDto> {
+    private async applyBatchConfig(
+        dto: CreateBatchCableProfileDto,
+        actor: User | null,
+    ): Promise<CreateBatchCableProfileDto> {
         if (dto.batch_id == null) return dto;
         const batch = await this.batchRepository.findOne({
             where: { id: dto.batch_id, deleted: false },
-            relations: { sfg_stage: true, cable_profile: true, customer: true },
+            relations: { sfg_stage: true, cable_profile: true, customer: true, assigned_to: true },
         });
         if (!batch) throw new NotFoundException(`Batch #${dto.batch_id} not found`);
+
+        // Only the tester who picked the batch up may test it. A batch nobody has picked up yet goes
+        // to the first tester who opens a session on it (testing app builds without the pick-up step).
+        if (actor?.id && !this.isAdmin(actor)) {
+            await claimBatchForTester(this.batchRepository, batch, actor.id);
+        }
 
         const resolved = { ...dto };
         const pick = (field: string, preset: number | undefined, requested: number | undefined) => {
@@ -323,13 +359,21 @@ export class BatchCableProfilesService {
     ): Promise<BatchCableProfile | null> {
         const qb = this.batchCableProfileRepository
             .createQueryBuilder('bcp')
+            .leftJoinAndSelect('bcp.otdr_device', 'otdr_device')
+            .leftJoin('bcp.operator', 'operator')
+            .addSelect(['operator.id'])
             .where('bcp.deleted = :deleted', { deleted: false });
 
         if (dto.batch_id != null) {
-            qb.andWhere('bcp.batch_id = :batchId', { batchId: dto.batch_id });
-        } else {
-            qb.andWhere('bcp.batch_id IS NULL');
+            // One session per batch, whatever OTDR, profile or stage is sent. Older data may hold
+            // several sessions for a batch (one per OTDR); keep using the latest one.
+            return qb
+                .andWhere('bcp.batch_id = :batchId', { batchId: dto.batch_id })
+                .orderBy('bcp.modified_at', 'DESC')
+                .addOrderBy('bcp.id', 'DESC')
+                .getOne();
         }
+        qb.andWhere('bcp.batch_id IS NULL');
 
         if (dto.otdr_device_id != null) {
             qb.andWhere('bcp.otdr_device_id = :otdrDeviceId', { otdrDeviceId: dto.otdr_device_id });

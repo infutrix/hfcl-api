@@ -1,5 +1,6 @@
 import {
     BadRequestException,
+    ConflictException,
     Injectable,
     Logger,
     NotFoundException,
@@ -410,6 +411,13 @@ export class BatchFiberTestingService {
         });
         if (!row) {
             throw new NotFoundException(`Batch fiber testing #${id} not found`);
+        }
+        // An admin changed the batch's cable type or profile and its test data was deleted. A tester
+        // who still has the old session open must reload the batch instead of saving into it.
+        if (row.batch_cable_profile?.deleted) {
+            throw new ConflictException(
+                "This batch's test data was reset by an admin. Reload the batch to continue testing.",
+            );
         }
 
         // Merge rather than replace: a test run may only cover some of the row's

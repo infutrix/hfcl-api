@@ -1,8 +1,22 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+
+export const BATCH_SEARCH_SCOPES = ['mine', 'available'] as const;
+export type BatchSearchScope = (typeof BATCH_SEARCH_SCOPES)[number];
 
 export class BatchSearchQueryDto {
+    @ApiPropertyOptional({
+        enum: BATCH_SEARCH_SCOPES,
+        default: 'mine',
+        description:
+            'mine: batches the logged-in tester picked up (admins get every active batch). ' +
+            'available: active, fully set-up batches nobody has picked up yet.',
+    })
+    @IsOptional()
+    @IsIn(BATCH_SEARCH_SCOPES)
+    scope?: BatchSearchScope = 'mine';
+
     @ApiPropertyOptional({ example: 'B-2026', description: 'Matches part of the batch number' })
     @IsOptional()
     @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))

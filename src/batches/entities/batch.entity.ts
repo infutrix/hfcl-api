@@ -77,4 +77,23 @@ export class Batch {
     @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
     @JoinColumn({ name: 'modified_by_id' })
     modified_by: User | null;
+
+    /** The tester who picked the batch up. Only they can test it until an admin releases it. */
+    @Index()
+    @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'assigned_to_id' })
+    assigned_to: User | null;
+
+    @Column({ name: 'assigned_at', type: 'datetime', nullable: true })
+    assigned_at: Date | null;
+
+    /** Not stored: filled in by BatchesService.findAll / findOne so admins see testing has started. */
+    testing?: BatchTestingSummary;
 }
+
+export type BatchTestingSummary = {
+    /** Open (not deleted) testing sessions on the batch; normally one. */
+    session_count: number;
+    /** Fibers with at least one saved test result. Above 0 means testing has started. */
+    tested_fibers: number;
+};

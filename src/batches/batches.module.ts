@@ -30,6 +30,7 @@ import { FiberTestImageStorage } from './fiber-test-image.storage';
 import { Plant } from '../plants/entities/plant.entity';
 import { Customer } from '../customers/entities/customer.entity';
 import { CableType } from '../cable-profiles/entities/cable-type.entity';
+import { User } from '../users/entities/user.entity';
 
 @Module({
     imports: [
@@ -49,6 +50,7 @@ import { CableType } from '../cable-profiles/entities/cable-type.entity';
             Plant,
             Customer,
             CableType,
+            User,
         ]),
         AuditModule,
     ],

@@ -1,6 +1,6 @@
 -- HFCL main server API - initial database setup
 -- Schema generated from the current TypeORM entities (src/**/*.entity.ts) on MySQL 8.0.46 on 2026-12-28.
--- It already includes scripts/sql/001-012. Do not run those after this file.
+-- It already includes scripts/sql/001-013. Do not run those after this file.
 -- Master data below was taken from the live HFCL_INFUTRIX database on 2026-12-17.
 --
 -- Contents:
@@ -180,6 +180,8 @@ CREATE TABLE `batches` (
   `cable_profile_id` int DEFAULT NULL,
   `created_by_id` int DEFAULT NULL,
   `modified_by_id` int DEFAULT NULL,
+  `assigned_to_id` int DEFAULT NULL,
+  `assigned_at` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `IDX_270541ab7cb063c7eca95d0e16` (`plant_id`),
   KEY `IDX_4fccbd6f837bddb9ba69b0ac55` (`customer_id`),
@@ -188,8 +190,10 @@ CREATE TABLE `batches` (
   KEY `IDX_ce1490758a54be59d38ebf2ba0` (`cable_profile_id`),
   KEY `IDX_f974a4ff77f041c9be43ff026b` (`created_by_id`),
   KEY `IDX_29906ac7d3e9d17e65e5ee99a5` (`modified_by_id`),
+  KEY `IDX_5571c6bf6dbeb2848ec92490a0` (`assigned_to_id`),
   CONSTRAINT `FK_270541ab7cb063c7eca95d0e16b` FOREIGN KEY (`plant_id`) REFERENCES `plants` (`id`) ON DELETE SET NULL,
   CONSTRAINT `FK_29906ac7d3e9d17e65e5ee99a54` FOREIGN KEY (`modified_by_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `FK_5571c6bf6dbeb2848ec92490a03` FOREIGN KEY (`assigned_to_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   CONSTRAINT `FK_4fccbd6f837bddb9ba69b0ac550` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL,
   CONSTRAINT `FK_75f258a2c5185517c8ba4a14549` FOREIGN KEY (`cable_type_id`) REFERENCES `cable_types` (`id`) ON DELETE SET NULL,
   CONSTRAINT `FK_ce1490758a54be59d38ebf2ba0c` FOREIGN KEY (`cable_profile_id`) REFERENCES `cable_profiles` (`id`) ON DELETE SET NULL,
