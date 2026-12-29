@@ -14,6 +14,7 @@ import { BatchesModule } from './batches/batches.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { DiscoveryModule } from './discovery/discovery.module';
 import { ReportsModule } from './reports/reports.module';
+import { FiberTypesModule } from './fiber-types/fiber-types.module';
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { ReportsModule } from './reports/reports.module';
     DashboardModule,
     DiscoveryModule,
     ReportsModule,
+    FiberTypesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

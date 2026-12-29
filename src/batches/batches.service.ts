@@ -24,6 +24,7 @@ import { CableProfile } from '../cable-profiles/entities/cable-profile.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { BatchCableProfilesService } from './batch-cable-profiles.service';
+import { FiberTypesService } from '../fiber-types/fiber-types.service';
 import { claimBatchForTester, testerName } from './batch-claim.util';
 
 /** Fields of a batch only an admin may change; the tester holding it sets everything else. */
@@ -63,6 +64,7 @@ export class BatchesService {
         private readonly userRepository: Repository<User>,
         private readonly auditService: AuditService,
         private readonly batchCableProfilesService: BatchCableProfilesService,
+        private readonly fiberTypesService: FiberTypesService,
     ) { }
 
     async create(dto: CreateBatchDto, actor: User | null): Promise<Batch> {
@@ -83,6 +85,7 @@ export class BatchesService {
             modified_by: { id: actorId } as User,
         });
         const saved = await this.batchRepository.save(batch);
+        await this.fiberTypesService.ensureExists(dto.fiber_type, actorId);
         await this.auditService.logAudit({
             user_id: actorId,
             action: AuditAction.CREATE,
@@ -304,6 +307,8 @@ export class BatchesService {
         batch.modified_by = { id: actorId } as User;
 
         await this.batchRepository.save(batch);
+        // A type typed by hand (admin "Other") joins the list so it can be picked next time.
+        if (dto.fiber_type !== undefined) await this.fiberTypesService.ensureExists(dto.fiber_type, actorId);
         await this.auditService.logAudit({
             user_id: actorId,
             action: AuditAction.UPDATE,

@@ -1,15 +1,15 @@
 -- HFCL main server API - initial database setup
 -- Schema generated from the current TypeORM entities (src/**/*.entity.ts) on MySQL 8.0.46 on 2026-12-28.
--- It already includes scripts/sql/001-015. Do not run those after this file.
+-- It already includes scripts/sql/001-016. Do not run those after this file.
 -- Master data below was taken from the live HFCL_INFUTRIX database on 2026-12-17.
 --
 -- Contents:
---   * all 21 tables of the app (empty unless listed below)
+--   * all 22 tables of the app (empty unless listed below)
 --   * user_roles: the 5 default roles from src/database/seeds/role.seed.ts
 --   * users: IT Admin only - itadmin@hfcl.com / Admin@1234 (change it after first login)
 --   * config: plant, customers, cable types, cable profiles + their own wavelength configs (per
 --     profile, not linked to the legacy global cable_wavelengths list, which is kept but unused by
---     the UI), SFG stages, OTDR devices, vernier calipers
+--     the UI), SFG stages, fiber types (HFCL's "Fiber Type" sheet), OTDR devices, vernier calipers
 --   * no batches, batch sessions, fiber tests, test events, AI responses, audit logs or login history
 --     (testers create batches on the QA dashboard by typing the batch number, then pick the
 --     customer, SFG stage, fiber type and cable profile there)
@@ -370,6 +370,21 @@ CREATE TABLE `fiber_testing_ai_response` (
   CONSTRAINT `FK_c3e4a545f7e4b7240600a8ed3cb` FOREIGN KEY (`batch_fiber_testing_id`) REFERENCES `batch_fiber_testing` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+DROP TABLE IF EXISTS `fiber_types`;
+CREATE TABLE `fiber_types` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `name` varchar(100) NOT NULL,
+  `category` varchar(50) NOT NULL DEFAULT 'Other',
+  `sort_order` int NOT NULL DEFAULT '0',
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  `created_by_id` int DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `IDX_f0551b1e05c9b28cc671bfbf21` (`name`),
+  KEY `IDX_f098f741c9ed481eaf19006aa6` (`created_by_id`),
+  CONSTRAINT `FK_f098f741c9ed481eaf19006aa61` FOREIGN KEY (`created_by_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 DROP TABLE IF EXISTS `login_history`;
 CREATE TABLE `login_history` (
   `id` int NOT NULL AUTO_INCREMENT,
@@ -638,6 +653,28 @@ INSERT INTO `sfg_stages` (`id`, `name`, `code`, `sequence`, `status`, `deleted`,
   (2, 'Stranding', 'Stranding', 2, 1, 1, '2026-05-12 07:31:03.000000', '2026-05-19 10:40:21.000000', NULL, NULL),
   (3, 'Sheathing', 'Sheathing', 3, 1, 0, '2026-05-12 07:31:21.000000', '2026-05-12 07:31:21.000000', NULL, NULL),
   (4, 'Ribbon', 'Ribbon', 4, 1, 1, '2026-05-12 07:57:35.000000', '2026-05-19 10:40:21.000000', NULL, NULL);
+
+-- fiber_types (19)
+INSERT INTO `fiber_types` (`id`, `name`, `category`, `sort_order`) VALUES
+  (1, 'G.657A1', 'Single Mode', 1),
+  (2, 'G.657A1 200', 'Single Mode', 2),
+  (3, 'G.657A1 250', 'Single Mode', 3),
+  (4, 'G.657A1 190', 'Single Mode', 4),
+  (5, 'G.657A2', 'Single Mode', 5),
+  (6, 'G.657A2 190', 'Single Mode', 6),
+  (7, 'G.657A2 200', 'Single Mode', 7),
+  (8, 'G.657A2 250', 'Single Mode', 8),
+  (9, 'G.657B1', 'Single Mode', 9),
+  (10, 'G.657B2', 'Single Mode', 10),
+  (11, 'G.652 D', 'Single Mode', 11),
+  (12, 'G.655', 'Single Mode', 12),
+  (13, 'G.652B', 'Single Mode', 13),
+  (14, 'G.655E', 'Single Mode', 14),
+  (15, 'OM1', 'Multi Mode', 1),
+  (16, 'OM2', 'Multi Mode', 2),
+  (17, 'OM3', 'Multi Mode', 3),
+  (18, 'OM4', 'Multi Mode', 4),
+  (19, 'OM5', 'Multi Mode', 5);
 
 -- otdr_devices (2)
 INSERT INTO `otdr_devices` (`id`, `device_name`, `device_id`, `ip_address`, `port`, `manufacturer`, `model`, `serial_number`, `plant_id`, `created_at`, `modified_at`, `created_by_id`, `modified_by_id`, `status`, `calibration_due_date`) VALUES

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { FiberTypesModule } from '../fiber-types/fiber-types.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BatchCableProfile } from './entities/batch-cable-profile.entity';
 import { AuditModule } from '../audit/audit.module';
@@ -53,6 +54,7 @@ import { User } from '../users/entities/user.entity';
             User,
         ]),
         AuditModule,
+        FiberTypesModule,
     ],
     controllers: [
         BatchesController,
