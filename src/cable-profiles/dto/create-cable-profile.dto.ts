@@ -12,43 +12,40 @@ import {
     IsOptional,
     IsPositive,
     IsString,
+    Max,
     Min,
     ValidateNested,
 } from 'class-validator';
 import { CABLE_LAYOUTS, CableLayout, PhysicalDimensionField } from '../cable-profile-structure';
 
 
+/**
+ * One wavelength of a cable profile. The profile owns these values; they are not picked from
+ * the global `cable_wavelengths` list any more.
+ */
 export class CableProfileWavelengthConfigDto {
-    @ApiProperty({ example: 1, description: 'ID of the cable_wavelengths record' })
+    @ApiProperty({ example: 1310, description: 'Wavelength in nm; unique within the profile' })
     @IsInt()
     @IsPositive()
-    wavelength_id: number;
+    wavelength: number;
 
-    @ApiPropertyOptional({
-        example: 1310,
-        description: 'Optional; on save the server sets `wavelength` from `cable_wavelengths.value` using `wavelength_id`.',
-    })
-    @IsOptional()
-    @IsInt()
-    @IsPositive()
-    wavelength?: number;
-
-    @ApiProperty({ example: 1.466, description: 'GRI value (precision 6, scale 4)' })
+    @ApiProperty({ example: 1.466, description: 'GRI / IOR value (precision 6, scale 4)' })
     @IsNumber()
     @Min(0)
+    @Max(99.9999)
     gri: number;
 
-    @ApiPropertyOptional({ example: 0.3, description: 'Minimum attenuation in dB/km' })
-    @IsOptional()
+    @ApiProperty({ example: 0.3, description: 'Minimum attenuation in dB/km' })
     @IsNumber()
     @Min(0)
-    minAttenuation?: number;
+    @Max(99.999)
+    minAttenuation: number;
 
-    @ApiPropertyOptional({ example: 0.4, description: 'Maximum attenuation in dB/km' })
-    @IsOptional()
+    @ApiProperty({ example: 0.4, description: 'Maximum attenuation in dB/km; not below minAttenuation' })
     @IsNumber()
     @Min(0)
-    maxAttenuation?: number;
+    @Max(99.999)
+    maxAttenuation: number;
 
     @ApiPropertyOptional({ example: 'dB/km' })
     @IsOptional()
@@ -153,7 +150,10 @@ export class CreateCableProfileDto {
     @Type(() => CableProfileStructureDto)
     structure?: CableProfileStructureDto;
 
-    @ApiPropertyOptional({ type: [CableProfileWavelengthConfigDto] })
+    @ApiPropertyOptional({
+        type: [CableProfileWavelengthConfigDto],
+        description: 'Full list of the profile wavelengths. On update it replaces the existing list (rows left out are deleted).',
+    })
     @IsOptional()
     @IsArray()
     @ValidateNested({ each: true })

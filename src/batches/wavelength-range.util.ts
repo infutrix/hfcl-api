@@ -43,13 +43,13 @@ export function parseMeasuredValue(value: string | null | undefined): number | n
 }
 
 /**
- * Per-profile limits keyed by nm. Profile config limits win; the global wavelength's
- * limits are the fallback when the profile leaves them empty.
+ * Per-profile limits keyed by nm. The profile's own values are used; the global wavelength's
+ * limits only fill in for legacy rows still linked to `cable_wavelengths` that left them empty.
  */
 export function buildWavelengthLimits(configs: CableProfileWavelengthConfig[]): Map<number, WavelengthLimit> {
     const limits = new Map<number, WavelengthLimit>();
     for (const c of configs) {
-        const nm = toNumber(c.cable_wavelength?.value ?? c.wavelength);
+        const nm = toNumber(c.wavelength || c.cable_wavelength?.value);
         if (nm === null) continue;
         limits.set(nm, {
             wavelength_nm: nm,

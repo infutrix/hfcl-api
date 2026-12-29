@@ -12,7 +12,7 @@ import {
 import { CableProfile } from './cable-profile.entity';
 import { CableWavelength } from './cable-wavelength.entity';
 
-/** Denormalized nm for queries; uniqueness is per cable profile, not globally (see composite Unique). */
+/** A cable profile's own wavelength settings (nm, gri, limits); one row per nm per profile. */
 @Entity('cable_profile_wavelength_configs')
 export class CableProfileWavelengthConfig {
     @PrimaryGeneratedColumn()
@@ -23,6 +23,10 @@ export class CableProfileWavelengthConfig {
     @JoinColumn({ name: 'cable_profile_id' })
     cable_profile: CableProfile;
 
+    /**
+     * Legacy link to the global `cable_wavelengths` list. New and edited rows leave it null: the
+     * profile owns wavelength, gri and limits (see scripts/sql/014-per-profile-wavelength-configs.sql).
+     */
     @Index()
     @ManyToOne(() => CableWavelength, { nullable: true, onDelete: 'SET NULL' })
     @JoinColumn({ name: 'cable_wavelength_id' })
@@ -38,10 +42,11 @@ export class CableProfileWavelengthConfig {
     @Column({ name: 'gri', type: 'decimal', precision: 6, scale: 4, nullable: false })
     gri: number;
 
-    @Column({ name: 'min_attenuation', type: 'decimal', precision: 5, scale: 3, nullable: true })
+    /** Required since scripts/sql/015: every profile wavelength has both limits. */
+    @Column({ name: 'min_attenuation', type: 'decimal', precision: 5, scale: 3 })
     min_attenuation: number;
 
-    @Column({ name: 'max_attenuation', type: 'decimal', precision: 5, scale: 3, nullable: true })
+    @Column({ name: 'max_attenuation', type: 'decimal', precision: 5, scale: 3 })
     max_attenuation: number;
 
     @Column({ name: 'unit', type: 'varchar', length: 10, default: 'dB/km' })

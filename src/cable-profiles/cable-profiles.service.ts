@@ -1,12 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, Not, Repository } from 'typeorm';
 import { CableProfile } from './entities/cable-profile.entity';
 import { CableProfileWavelengthConfig } from './entities/cable-profile-wavelength-config.entity';
 import { CableType } from './entities/cable-type.entity';
-import { CableWavelength } from './entities/cable-wavelength.entity';
 import { User } from '../users/entities/user.entity';
-import { CreateCableProfileDto } from './dto/create-cable-profile.dto';
+import { CableProfileWavelengthConfigDto, CreateCableProfileDto } from './dto/create-cable-profile.dto';
 import { UpdateCableProfileDto } from './dto/update-cable-profile.dto';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
@@ -40,6 +39,7 @@ export class CableProfilesService {
                 `Define the cable structure: "${dto.profile_key_value}" is not a built-in profile template`,
             );
         }
+        this.assertValidWavelengthConfigs(dto.wavelength_configs);
         await this.assertUnique(dto.cable_profile_name, dto.profile_key_value);
 
         const queryRunner = this.dataSource.createQueryRunner();
@@ -58,26 +58,7 @@ export class CableProfilesService {
             const saved = await queryRunner.manager.save(profile);
 
             if (dto.wavelength_configs?.length) {
-                const wavelengthIds = [...new Set(dto.wavelength_configs.map((w) => w.wavelength_id))];
-                const cableWavelengths = await queryRunner.manager.find(CableWavelength, {
-                    where: { id: In(wavelengthIds) },
-                });
-                if (cableWavelengths.length !== wavelengthIds.length) {
-                    throw new BadRequestException('One or more wavelength_id values are not valid cable_wavelengths ids');
-                }
-                const nmById = new Map(cableWavelengths.map((w) => [w.id, w.value]));
-                const configEntities = dto.wavelength_configs.map((wc) =>
-                    queryRunner.manager.create(CableProfileWavelengthConfig, {
-                        cable_profile: { id: saved.id } as CableProfile,
-                        cable_wavelength: { id: wc.wavelength_id } as CableWavelength,
-                        wavelength: nmById.get(wc.wavelength_id)!,
-                        gri: wc.gri,
-                        min_attenuation: wc.minAttenuation,
-                        max_attenuation: wc.maxAttenuation,
-                        unit: wc.unit,
-                    }),
-                );
-                await queryRunner.manager.save(configEntities);
+                await this.saveWavelengthConfigs(queryRunner.manager, saved.id, dto.wavelength_configs);
             }
 
             await queryRunner.commitTransaction();
@@ -99,7 +80,8 @@ export class CableProfilesService {
 
     async findAll(): Promise<CableProfile[]> {
         const profiles = await this.cableProfileRepository.find({
-            order: { id: 'ASC' },
+            // Newest first, so the admin list and the QA dashboard dropdown lead with new profiles.
+            order: { created_at: 'DESC', id: 'DESC', wavelength_configs: { wavelength: 'ASC' } },
             // cable_type lets the admin batch form offer only the profiles of the chosen type.
             relations: ['wavelength_configs', 'cable_type'],
         });
@@ -109,7 +91,10 @@ export class CableProfilesService {
     async findOne(id: number): Promise<CableProfile> {
         const profile = await this.cableProfileRepository.findOne({
             where: { id },
+            // cable_wavelength is only set on rows saved before wavelengths became per-profile;
+            // the admin form uses it to prefill limits those old rows left empty.
             relations: ['wavelength_configs', 'wavelength_configs.cable_wavelength', 'cable_type'],
+            order: { wavelength_configs: { wavelength: 'ASC' } },
         });
         if (!profile) throw new NotFoundException(`Cable Profile #${id} not found`);
         return this.withColorProfile(profile);
@@ -119,6 +104,7 @@ export class CableProfilesService {
         const profile = await this.findOne(id);
         const oldValues = { ...profile };
         const structure = dto.structure ? this.checkedStructure(dto.structure) : undefined;
+        this.assertValidWavelengthConfigs(dto.wavelength_configs);
         await this.assertUnique(dto.cable_profile_name, dto.profile_key_value, id);
 
         const queryRunner = this.dataSource.createQueryRunner();
@@ -134,30 +120,12 @@ export class CableProfilesService {
             const saved = await queryRunner.manager.save(profile);
 
             if (dto.wavelength_configs !== undefined) {
+                // The list sent is the profile's full wavelength list: rows left out are removed.
                 await queryRunner.manager.delete(CableProfileWavelengthConfig, {
                     cable_profile: { id },
                 });
                 if (dto.wavelength_configs.length) {
-                    const wavelengthIds = [...new Set(dto.wavelength_configs.map((w) => w.wavelength_id))];
-                    const cableWavelengths = await queryRunner.manager.find(CableWavelength, {
-                        where: { id: In(wavelengthIds) },
-                    });
-                    if (cableWavelengths.length !== wavelengthIds.length) {
-                        throw new BadRequestException('One or more wavelength_id values are not valid cable_wavelengths ids');
-                    }
-                    const nmById = new Map(cableWavelengths.map((w) => [w.id, w.value]));
-                    const configEntities = dto.wavelength_configs.map((wc) =>
-                        queryRunner.manager.create(CableProfileWavelengthConfig, {
-                            cable_profile: { id: saved.id } as CableProfile,
-                            cable_wavelength: { id: wc.wavelength_id } as CableWavelength,
-                            wavelength: nmById.get(wc.wavelength_id)!,
-                            gri: wc.gri,
-                            min_attenuation: wc.minAttenuation,
-                            max_attenuation: wc.maxAttenuation,
-                            unit: wc.unit,
-                        }),
-                    );
-                    await queryRunner.manager.save(configEntities);
+                    await this.saveWavelengthConfigs(queryRunner.manager, saved.id, dto.wavelength_configs);
                 }
             }
 
@@ -198,6 +166,45 @@ export class CableProfilesService {
     private withColorProfile<T extends CableProfile>(profile: T): T {
         profile.colorProfile = resolveColorProfile(profile);
         return profile;
+    }
+
+    /** One row per nm, and min may not be above max. */
+    private assertValidWavelengthConfigs(configs: CableProfileWavelengthConfigDto[] | undefined): void {
+        if (!configs?.length) return;
+        const seen = new Set<number>();
+        for (const c of configs) {
+            if (seen.has(c.wavelength)) {
+                throw new BadRequestException(`Wavelength ${c.wavelength} nm is listed more than once`);
+            }
+            seen.add(c.wavelength);
+            if (c.minAttenuation > c.maxAttenuation) {
+                throw new BadRequestException(
+                    `Wavelength ${c.wavelength} nm: min attenuation must not be above max attenuation`,
+                );
+            }
+        }
+    }
+
+    /**
+     * The profile owns its wavelength values; rows are no longer linked to the global
+     * `cable_wavelengths` list (cable_wavelength_id stays null).
+     */
+    private async saveWavelengthConfigs(
+        manager: EntityManager,
+        profileId: number,
+        configs: CableProfileWavelengthConfigDto[],
+    ): Promise<void> {
+        const entities = configs.map((wc) =>
+            manager.create(CableProfileWavelengthConfig, {
+                cable_profile: { id: profileId } as CableProfile,
+                wavelength: wc.wavelength,
+                gri: wc.gri,
+                min_attenuation: wc.minAttenuation,
+                max_attenuation: wc.maxAttenuation,
+                unit: wc.unit?.trim() || 'dB/km',
+            }),
+        );
+        await manager.save(entities);
     }
 
     private checkedStructure(structure: CableProfileStructure): CableProfileStructure {
