@@ -59,7 +59,10 @@ export class BatchesController {
     @ApiResponse({ status: 200, description: 'Batch opened or created.', type: Batch })
     @ApiResponse({ status: 400, description: 'Batch is inactive.' })
     @ApiResponse({ status: 401, description: 'Unauthorized.' })
-    @ApiResponse({ status: 409, description: 'Another tester is testing the batch.' })
+    @ApiResponse({
+        status: 409,
+        description: 'Another tester is testing the batch (BATCH_IN_USE), or it is already completed or approved (BATCH_COMPLETED).',
+    })
     async start(@Body() dto: StartBatchDto, @CurrentUser() user: User | null): Promise<Batch> {
         return this.batchesService.start(dto, user);
     }

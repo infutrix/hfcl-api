@@ -8,7 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, In, Repository } from 'typeorm';
 import { Batch, BatchTestingSummary } from './entities/batch.entity';
-import { BatchCableProfile } from './entities/batch-cable-profile.entity';
+import { BatchCableProfile, BatchCableProfileStatus } from './entities/batch-cable-profile.entity';
 import { BatchFiberTesting } from './entities/batch-fiber-testing.entity';
 import { SfgStage } from './entities/sfg-stage.entity';
 import { CreateBatchDto } from './dto/create-batch.dto';
@@ -138,6 +138,7 @@ export class BatchesService {
         if (!existing.status) {
             throw new BadRequestException(`Batch "${existing.batch}" is inactive. Ask an admin to activate it.`);
         }
+        await this.assertNotCompleted(existing);
 
         const holder = existing.assigned_to;
         if (!holder) {
@@ -165,6 +166,29 @@ export class BatchesService {
             await this.takeOver(existing.id, holder.id, actor.id);
         }
         return this.findOne(existing.id);
+    }
+
+    /**
+     * A batch whose test session was saved as completed, or approved (verified) by an admin or plant
+     * supervisor, is finished: testers can't open it again from the QA dashboard. 409 BATCH_COMPLETED.
+     */
+    private async assertNotCompleted(batch: Batch): Promise<void> {
+        const session = await this.batchCableProfileRepository.findOne({
+            where: { batch: { id: batch.id }, deleted: false },
+            relations: { verified_by: true },
+            order: { id: 'DESC' },
+        });
+        if (!session) return;
+        const approved = !!session.verified_at;
+        if (!approved && session.status !== BatchCableProfileStatus.COMPLETED) return;
+        throw new ConflictException({
+            statusCode: 409,
+            error: 'Conflict',
+            code: 'BATCH_COMPLETED',
+            message: approved
+                ? `Batch "${batch.batch}" is already completed and approved${session.verified_by ? ` by ${testerName(session.verified_by)}` : ''}.`
+                : `Batch "${batch.batch}" is already completed.`,
+        });
     }
 
     /** Moves the batch and its open sessions to the tester who confirmed the take-over. */
