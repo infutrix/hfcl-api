@@ -109,12 +109,16 @@ export class BatchCableProfilesController {
 
     @Delete(':id')
     @HttpCode(HttpStatus.NO_CONTENT)
-    @ApiOperation({ summary: 'Soft-delete a batch cable profile' })
+    @ApiOperation({
+        summary: 'Delete a batch report (soft delete, admin only)',
+        description: 'The parent batch is left as it is, so it can be tested again; opening it starts a new session.',
+    })
     @ApiParam({ name: 'id', type: Number, description: 'Numeric ID' })
     @ApiResponse({ status: 204, description: 'Soft-deleted.' })
     @ApiResponse({ status: 401, description: 'Unauthorized.' })
+    @ApiResponse({ status: 403, description: 'Not an admin.' })
     @ApiResponse({ status: 404, description: 'Not found.' })
     async remove(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: User | null): Promise<void> {
-        return this.batchCableProfilesService.remove(id, user?.id);
+        return this.batchCableProfilesService.remove(id, user);
     }
 }

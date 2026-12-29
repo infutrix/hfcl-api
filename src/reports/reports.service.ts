@@ -49,6 +49,9 @@ export interface SessionStats {
 const EVENT_FROM = `FROM fiber_test_events e
     LEFT JOIN batch_cable_profiles bcp ON bcp.id = e.batch_cable_profile_id`;
 
+/** Tests of a deleted batch report no longer count anywhere (events without a session still do). */
+const EVENT_SESSION_NOT_DELETED = 'COALESCE(bcp.deleted, 0) = 0';
+
 const RESULT_COUNTS = `COUNT(*) AS tests,
     COALESCE(SUM(e.result = 'PASS'), 0) AS pass,
     COALESCE(SUM(e.result = 'FAIL'), 0) AS fail,
@@ -168,7 +171,7 @@ export class ReportsService {
     }
 
     private eventWhere(filter: EventFilter): { sql: string; params: SqlParam[] } {
-        const conditions = ['e.tested_at >= ?', 'e.tested_at < ?'];
+        const conditions = ['e.tested_at >= ?', 'e.tested_at < ?', EVENT_SESSION_NOT_DELETED];
         const params: SqlParam[] = [filter.range.from, filter.range.toExclusive];
         if (filter.plantId) {
             conditions.push('bcp.plant_id = ?');
@@ -199,7 +202,7 @@ export class ReportsService {
                 FROM users u
                 LEFT JOIN plants p ON p.id = u.plant_id
                 WHERE u.deleted = 0
-                    AND (EXISTS (SELECT 1 FROM fiber_test_events e WHERE e.tested_by_id = u.id)
+                    AND (EXISTS (SELECT 1 ${EVENT_FROM} WHERE e.tested_by_id = u.id AND ${EVENT_SESSION_NOT_DELETED})
                         OR EXISTS (SELECT 1 FROM batch_cable_profiles x WHERE x.operator_id = u.id AND x.deleted = 0))
                     ${plantId ? 'AND u.plant_id = ?' : ''}
                 ORDER BY u.first_name, u.last_name`,
@@ -681,10 +684,11 @@ export class ReportsService {
 
         const configs = bcp.cable_profile?.wavelength_configs ?? [];
         const limits = buildWavelengthLimits(configs);
-        // IOR per nm (stored in the `gri` columns); the profile's value wins over the global wavelength's.
+        // IOR per nm (stored in the `gri` columns); the profile's own value, with the global
+        // wavelength only as a fallback for legacy rows still linked to it.
         const iorByNm = new Map<number, number | null>();
         for (const c of configs) {
-            const nm = numOrNull(c.cable_wavelength?.value ?? c.wavelength);
+            const nm = numOrNull(c.wavelength || c.cable_wavelength?.value);
             if (nm !== null) iorByNm.set(nm, numOrNull(c.gri) ?? numOrNull(c.cable_wavelength?.gri));
         }
         const physical = bcp.physical_params;
@@ -1099,7 +1103,7 @@ export class ReportsService {
                 f.attribute3_name, f.attribute3_value
             FROM batch_fiber_testing f
             LEFT JOIN batch_cable_profiles bcp ON bcp.id = f.batch_cable_profile_id
-            WHERE f.id = ? ${plantId ? 'AND bcp.plant_id = ?' : ''}`,
+            WHERE f.id = ? AND ${EVENT_SESSION_NOT_DELETED} ${plantId ? 'AND bcp.plant_id = ?' : ''}`,
             plantId ? [fiberTestingId, plantId] : [fiberTestingId],
         );
         if (!fiber) {
@@ -1197,7 +1201,7 @@ export class ReportsService {
             `SELECT e.image_path, e.image_mime_type
             FROM fiber_test_events e
             LEFT JOIN batch_cable_profiles bcp ON bcp.id = e.batch_cable_profile_id
-            WHERE e.id = ? ${plantId ? 'AND bcp.plant_id = ?' : ''}`,
+            WHERE e.id = ? AND ${EVENT_SESSION_NOT_DELETED} ${plantId ? 'AND bcp.plant_id = ?' : ''}`,
             plantId ? [eventId, plantId] : [eventId],
         );
         if (!row?.image_path) {
@@ -1223,6 +1227,7 @@ export class ReportsService {
 
         const plantSql = plantId ? 'AND bcp.plant_id = ?' : '';
         const plantParams: SqlParam[] = plantId ? [plantId] : [];
+        const eventSql = `AND ${EVENT_SESSION_NOT_DELETED} ${plantSql}`;
 
         const [kpiRows, minuteRows, sessionRows, recentRows, testerRows] = await Promise.all([
             this.query(
@@ -1234,14 +1239,14 @@ export class ReportsService {
                     COUNT(DISTINCT CASE WHEN e.tested_at >= ? THEN e.tested_by_id END) AS active_testers,
                     COUNT(DISTINCT CASE WHEN e.tested_at >= ? THEN e.tested_by_id END) AS testers_today
                 ${EVENT_FROM}
-                WHERE e.tested_at >= ? ${plantSql}`,
+                WHERE e.tested_at >= ? ${eventSql}`,
                 [todayStart, todayStart, todayStart, hourAgo, quarterAgo, quarterAgo, todayStart, windowStart, ...plantParams],
             ),
             this.query(
                 `SELECT DATE_FORMAT(e.tested_at, '%Y-%m-%d %H:%i') AS minute, COUNT(*) AS tests,
                     COALESCE(SUM(e.result = 'FAIL'), 0) AS fail
                 ${EVENT_FROM}
-                WHERE e.tested_at >= ? ${plantSql}
+                WHERE e.tested_at >= ? ${eventSql}
                 GROUP BY minute`,
                 [toLocalSqlDateTime(firstMinute), ...plantParams],
             ),
@@ -1268,7 +1273,7 @@ export class ReportsService {
                     u.first_name, u.last_name
                 ${EVENT_FROM}
                 LEFT JOIN users u ON u.id = e.tested_by_id
-                WHERE e.tested_at >= ? ${plantSql}
+                WHERE e.tested_at >= ? ${eventSql}
                 ORDER BY e.tested_at DESC, e.id DESC
                 LIMIT 25`,
                 [weekAgo, ...plantParams],
@@ -1279,7 +1284,7 @@ export class ReportsService {
                     COUNT(DISTINCT e.batch_cable_profile_id) AS sessions, MAX(e.tested_at) AS last_test_at
                 ${EVENT_FROM}
                 LEFT JOIN users u ON u.id = e.tested_by_id
-                WHERE e.tested_at >= ? ${plantSql}
+                WHERE e.tested_at >= ? ${eventSql}
                 GROUP BY e.tested_by_id ORDER BY last_test_at DESC`,
                 [hourAgo, ...plantParams],
             ),

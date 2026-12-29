@@ -289,16 +289,30 @@ export class BatchCableProfilesService {
         return this.findOne(id);
     }
 
-    async remove(id: number, actorId?: number): Promise<void> {
+    /**
+     * Deletes a session's test report (soft delete, admin only). The parent batch is left as it
+     * is: once its report is gone, the batch can be tested again and opening it starts a new session.
+     */
+    async remove(id: number, actor: User | null): Promise<void> {
+        if (!actor || !this.isAdmin(actor)) {
+            throw new ForbiddenException('Only an admin can delete a batch report');
+        }
         const row = await this.findOne(id);
         row.deleted = true;
-        row.modified_by = actorId ? ({ id: actorId } as User) : row.modified_by;
+        row.modified_by = { id: actor.id } as User;
         await this.batchCableProfileRepository.save(row);
         await this.auditService.logAudit({
-            user_id: actorId,
+            user_id: actor.id,
             action: AuditAction.DELETE,
             entity_name: 'batch_cable_profiles',
             entity_id: id,
+            old_values: {
+                batch_id: row.batch?.id ?? null,
+                batch_name: row.batch_name,
+                plant_id: row.plant?.id ?? null,
+                operator_id: row.operator?.id ?? null,
+                status: row.status,
+            },
         });
     }
 
