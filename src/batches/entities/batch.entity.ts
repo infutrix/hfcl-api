@@ -16,8 +16,9 @@ import { CableProfile } from 'src/cable-profiles/entities/cable-profile.entity';
 import { SfgStage } from './sfg-stage.entity';
 
 /**
- * A batch is created by an admin with its whole testing configuration preset. The batch number
- * is also the drum number. Testers pick the batch and only choose the OTDR device and vernier.
+ * A tester starts a batch on the QA dashboard by typing its number (also the drum number), then
+ * sets its customer, SFG stage, fiber type and cable profile there. The batch belongs to that
+ * tester until another tester takes it over or an admin releases it.
  */
 @Entity('batches')
 export class Batch {
@@ -96,4 +97,9 @@ export type BatchTestingSummary = {
     session_count: number;
     /** Fibers with at least one saved test result. Above 0 means testing has started. */
     tested_fibers: number;
+    /**
+     * True when an open session holds anything that a cable profile change would delete: fiber
+     * results, physical parameters or length / IOR readings.
+     */
+    has_saved_data: boolean;
 };

@@ -25,6 +25,7 @@ import { User } from '../users/entities/user.entity';
 import { BatchesService } from './batches.service';
 import { CreateBatchDto } from './dto/create-batch.dto';
 import { UpdateBatchDto } from './dto/update-batch.dto';
+import { StartBatchDto } from './dto/start-batch.dto';
 import { BatchSearchQueryDto, BatchSearchResponse } from './dto/batch-search-query.dto';
 import { Batch } from './entities/batch.entity';
 
@@ -44,6 +45,23 @@ export class BatchesController {
     @ApiResponse({ status: 409, description: 'Batch number already exists.' })
     async create(@Body() dto: CreateBatchDto, @CurrentUser() user: User | null): Promise<Batch> {
         return this.batchesService.create(dto, user);
+    }
+
+    @Post('start')
+    @HttpCode(HttpStatus.OK)
+    @ApiOperation({
+        summary: 'Start or open a batch from the QA dashboard by its number',
+        description:
+            'Creates the batch for the logged-in tester if the number is new, or opens it if it is theirs or ' +
+            'nobody holds it. If another tester holds it the call fails with 409 (code BATCH_IN_USE, ' +
+            'assigned_to.name) unless take_over is true, which moves the batch and its open session to this tester.',
+    })
+    @ApiResponse({ status: 200, description: 'Batch opened or created.', type: Batch })
+    @ApiResponse({ status: 400, description: 'Batch is inactive.' })
+    @ApiResponse({ status: 401, description: 'Unauthorized.' })
+    @ApiResponse({ status: 409, description: 'Another tester is testing the batch.' })
+    async start(@Body() dto: StartBatchDto, @CurrentUser() user: User | null): Promise<Batch> {
+        return this.batchesService.start(dto, user);
     }
 
     @Get()
@@ -111,14 +129,22 @@ export class BatchesController {
     }
 
     @Patch(':id')
-    @ApiOperation({ summary: 'Update a batch (admin only)' })
+    @ApiOperation({
+        summary: 'Update a batch',
+        description:
+            'Admins can change any field. The tester holding the batch can change its customer, SFG stage, ' +
+            'fiber type and cable type / profile, but not its number, status or plant.',
+    })
     @ApiParam({ name: 'id', type: Number, description: 'Numeric ID of the batch' })
     @ApiResponse({ status: 200, description: 'Batch updated.', type: Batch })
     @ApiResponse({ status: 400, description: 'Validation failed, or the profile is not of the cable type.' })
     @ApiResponse({ status: 401, description: 'Unauthorized.' })
-    @ApiResponse({ status: 403, description: 'Not an admin.' })
+    @ApiResponse({ status: 403, description: 'Not an admin or the tester holding the batch.' })
     @ApiResponse({ status: 404, description: 'Batch not found.' })
-    @ApiResponse({ status: 409, description: 'Batch number already exists.' })
+    @ApiResponse({
+        status: 409,
+        description: 'Batch number already exists, or the profile change would delete saved results (send reset_test_data).',
+    })
     async update(
         @Param('id', ParseIntPipe) id: number,
         @Body() dto: UpdateBatchDto,

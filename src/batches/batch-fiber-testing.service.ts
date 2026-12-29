@@ -14,6 +14,8 @@ import { BatchFiberTesting, FiberWavelengthReading } from './entities/batch-fibe
 import { FiberTestingAiResponse } from './entities/fiber-testing-ai-response.entity';
 import { FiberTestEvent } from './entities/fiber-test-event.entity';
 import { User } from '../users/entities/user.entity';
+import { UserRoleIdentifier } from '../users/user-role.constants';
+import { testerName } from './batch-claim.util';
 import { buildWavelengthLimits } from './wavelength-range.util';
 import { createFiberTestEvent } from './fiber-test-event.factory';
 import { FiberTestingMatrixRowDto } from './dto/fiber-testing-matrix.dto';
@@ -122,12 +124,8 @@ export class BatchFiberTestingService {
         if (!profile?.wavelength_configs?.length) {
             return headers;
         }
-        const configs = profile.wavelength_configs.filter((c) => c.cable_wavelength);
-        const sorted = [...configs].sort(
-            (a, b) => a.cable_wavelength.value - b.cable_wavelength.value,
-        );
-        for (const c of sorted) {
-            const nm = String(c.cable_wavelength.value);
+        for (const w of this.buildWaveLengthsFromConfigs(profile.wavelength_configs)) {
+            const nm = w.wavelength_nm;
             headers.push({ key: `wavelength:${nm}`, label: `${nm}(nm)` });
         }
         headers.push({ key: 'testing_counter', label: 'Test Count' });
@@ -288,15 +286,17 @@ export class BatchFiberTestingService {
         throw new BadRequestException(`Unsupported cable_type "${cableType}" in color profile`);
     }
 
+    /** The profile's own nm (`wavelength`), sorted; the global wavelength link is not required. */
     private buildWaveLengthsFromConfigs(configs: CableProfileWavelengthConfig[]): FiberWavelengthReading[] {
-        const withW = configs.filter((c) => c.cable_wavelength);
-        const sorted = [...withW].sort(
-            (a, b) => a.cable_wavelength.value - b.cable_wavelength.value,
-        );
-        return sorted.map((c) => ({
-            wavelength_nm: String(c.cable_wavelength.value),
-            measured_value: '',
-        }));
+        const nms = configs
+            .map((c) => Number(c.wavelength || c.cable_wavelength?.value))
+            .filter((nm) => Number.isFinite(nm) && nm > 0);
+        return [...new Set(nms)]
+            .sort((a, b) => a - b)
+            .map((nm) => ({
+                wavelength_nm: String(nm),
+                measured_value: '',
+            }));
     }
 
     private generateIbrRows(
@@ -407,16 +407,25 @@ export class BatchFiberTestingService {
     ): Promise<BatchFiberTesting> {
         const row = await this.batchFiberTestingRepository.findOne({
             where: { id },
-            relations: { batch_cable_profile: true },
+            relations: { batch_cable_profile: { batch: { assigned_to: true } } },
         });
         if (!row) {
             throw new NotFoundException(`Batch fiber testing #${id} not found`);
         }
-        // An admin changed the batch's cable type or profile and its test data was deleted. A tester
-        // who still has the old session open must reload the batch instead of saving into it.
+        // The session was deleted: the batch's cable profile changed, or an admin deleted its report.
+        // A tester who still has it open must reload the batch instead of saving into it.
         if (row.batch_cable_profile?.deleted) {
             throw new ConflictException(
-                "This batch's test data was reset by an admin. Reload the batch to continue testing.",
+                "This batch's test session was reset (its cable profile changed or an admin deleted the report). " +
+                    'Reload the batch to continue testing.',
+            );
+        }
+        // Another tester took the batch over: only they record fiber tests on it from now on.
+        const holder = row.batch_cable_profile?.batch?.assigned_to;
+        if (holder && actor?.id && holder.id !== actor.id && actor.userRole?.identifier !== UserRoleIdentifier.IT_ADMIN) {
+            throw new ConflictException(
+                `${testerName(holder)} took over batch "${row.batch_cable_profile?.batch?.batch}". ` +
+                    'Open it again from the QA dashboard to continue testing it as yours.',
             );
         }
 

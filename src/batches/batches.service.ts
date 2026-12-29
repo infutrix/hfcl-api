@@ -6,13 +6,14 @@ import {
     NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { Brackets, In, Repository } from 'typeorm';
 import { Batch, BatchTestingSummary } from './entities/batch.entity';
 import { BatchCableProfile } from './entities/batch-cable-profile.entity';
 import { BatchFiberTesting } from './entities/batch-fiber-testing.entity';
 import { SfgStage } from './entities/sfg-stage.entity';
 import { CreateBatchDto } from './dto/create-batch.dto';
 import { UpdateBatchDto } from './dto/update-batch.dto';
+import { StartBatchDto } from './dto/start-batch.dto';
 import { BatchSearchQueryDto, BatchSearchResponse } from './dto/batch-search-query.dto';
 import { User } from '../users/entities/user.entity';
 import { UserRoleIdentifier } from '../users/user-role.constants';
@@ -23,7 +24,10 @@ import { CableProfile } from '../cable-profiles/entities/cable-profile.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { BatchCableProfilesService } from './batch-cable-profiles.service';
-import { claimBatchForTester } from './batch-claim.util';
+import { claimBatchForTester, testerName } from './batch-claim.util';
+
+/** Fields of a batch only an admin may change; the tester holding it sets everything else. */
+const ADMIN_ONLY_FIELDS = ['batch_name', 'status', 'plant_id'] as const;
 
 const BATCH_RELATIONS = {
     plant: true,
@@ -87,6 +91,98 @@ export class BatchesService {
             new_values: dto as unknown as Record<string, unknown>,
         });
         return this.findOne(saved.id);
+    }
+
+    /**
+     * A tester types a batch (drum) number on the QA dashboard and presses Done.
+     * - New number: creates the batch in the tester's plant and gives it to them. They set its
+     *   customer, SFG stage, fiber type and cable profile afterwards (see update).
+     * - Their own batch, or one nobody holds: opens it for them.
+     * - Held by another tester: 409 with code BATCH_IN_USE naming that tester, unless take_over is
+     *   set. Taking over moves the batch and its open session to this tester, so the next fiber
+     *   tests are recorded under their name. Results already saved stay with whoever tested them.
+     */
+    async start(dto: StartBatchDto, actor: User | null): Promise<Batch> {
+        if (!actor?.id) throw new BadRequestException('Authenticated user is required');
+
+        const existing = await this.batchRepository.findOne({
+            where: { batch: dto.batch_name, deleted: false },
+            relations: { assigned_to: true },
+        });
+
+        if (!existing) {
+            const batch = this.batchRepository.create({
+                batch: dto.batch_name,
+                fiber_type: '',
+                status: true,
+                plant: actor.plant ? ({ id: actor.plant.id } as Plant) : null,
+                assigned_to: { id: actor.id } as User,
+                assigned_at: new Date(),
+                created_by: { id: actor.id } as User,
+                modified_by: { id: actor.id } as User,
+            });
+            const saved = await this.batchRepository.save(batch);
+            await this.auditService.logAudit({
+                user_id: actor.id,
+                action: AuditAction.CREATE,
+                entity_name: 'batches',
+                entity_id: saved.id,
+                new_values: { batch_name: dto.batch_name, assigned_to_id: actor.id, source: 'qa_dashboard' },
+            });
+            return this.findOne(saved.id);
+        }
+
+        if (!existing.status) {
+            throw new BadRequestException(`Batch "${existing.batch}" is inactive. Ask an admin to activate it.`);
+        }
+
+        const holder = existing.assigned_to;
+        if (!holder) {
+            if (await claimBatchForTester(this.batchRepository, existing, actor.id)) {
+                await this.auditService.logAudit({
+                    user_id: actor.id,
+                    action: AuditAction.UPDATE,
+                    entity_name: 'batches',
+                    entity_id: existing.id,
+                    old_values: { assigned_to_id: null },
+                    new_values: { assigned_to_id: actor.id },
+                });
+            }
+        } else if (holder.id !== actor.id) {
+            if (!dto.take_over) {
+                const name = testerName(holder);
+                throw new ConflictException({
+                    statusCode: 409,
+                    error: 'Conflict',
+                    code: 'BATCH_IN_USE',
+                    message: `${name} is testing batch "${existing.batch}".`,
+                    assigned_to: { id: holder.id, name },
+                });
+            }
+            await this.takeOver(existing.id, holder.id, actor.id);
+        }
+        return this.findOne(existing.id);
+    }
+
+    /** Moves the batch and its open sessions to the tester who confirmed the take-over. */
+    private async takeOver(batchId: number, previousTesterId: number, testerId: number): Promise<void> {
+        await this.batchRepository.update(batchId, {
+            assigned_to: { id: testerId } as User,
+            assigned_at: new Date(),
+            modified_by: { id: testerId } as User,
+        });
+        await this.batchCableProfileRepository.update(
+            { batch: { id: batchId }, deleted: false },
+            { operator: { id: testerId } as User, modified_by: { id: testerId } as User },
+        );
+        await this.auditService.logAudit({
+            user_id: testerId,
+            action: AuditAction.UPDATE,
+            entity_name: 'batches',
+            entity_id: batchId,
+            old_values: { assigned_to_id: previousTesterId },
+            new_values: { assigned_to_id: testerId, reason: 'Taken over on the QA dashboard' },
+        });
     }
 
     /** Every batch that is not deleted, newest first. */
@@ -161,21 +257,26 @@ export class BatchesService {
         return batch;
     }
 
+    /**
+     * Admins can change anything. The tester holding the batch sets its customer, SFG stage, fiber
+     * type and cable type / profile from the QA dashboard, one field at a time as they pick them.
+     */
     async update(id: number, dto: UpdateBatchDto, actor: User | null): Promise<Batch> {
-        const actorId = this.assertAdmin(actor);
         const batch = await this.findOne(id);
+        const actorId = this.assertCanEdit(batch, actor, dto);
         const oldValues = this.toAuditValues(batch);
 
         // The fiber matrix of a session is built from the cable profile, so a new cable type or
-        // profile needs a new session. Results already saved would be lost: the admin must confirm.
+        // profile needs a new session. Anything already saved would be lost: the user must confirm.
         const profileChanging =
             (dto.cable_type_id !== undefined && dto.cable_type_id !== batch.cable_type?.id) ||
             (dto.cable_profile_id !== undefined && dto.cable_profile_id !== batch.cable_profile?.id);
-        const testedFibers = batch.testing?.tested_fibers ?? 0;
-        if (profileChanging && testedFibers > 0 && !dto.reset_test_data) {
+        if (profileChanging && batch.testing?.has_saved_data && !dto.reset_test_data) {
+            const testedFibers = batch.testing.tested_fibers;
             throw new ConflictException(
-                `Testing has already started on batch "${batch.batch}": ${testedFibers} fiber(s) tested. ` +
-                    'Changing the cable type or profile deletes those results. Confirm to continue.',
+                `Testing has already started on batch "${batch.batch}"` +
+                    (testedFibers > 0 ? `: ${testedFibers} fiber(s) tested. ` : '. ') +
+                    'Changing the cable type or profile deletes the saved results. Confirm to continue.',
             );
         }
 
@@ -280,7 +381,7 @@ export class BatchesService {
     /** Per batch: open sessions and how many fibers have a saved result. */
     private async testingSummaries(batchIds: number[]): Promise<Map<number, BatchTestingSummary>> {
         const summaries = new Map<number, BatchTestingSummary>(
-            batchIds.map((id) => [id, { session_count: 0, tested_fibers: 0 }]),
+            batchIds.map((id) => [id, { session_count: 0, tested_fibers: 0, has_saved_data: false }]),
         );
         if (batchIds.length === 0) return summaries;
 
@@ -296,10 +397,34 @@ export class BatchesService {
             .getRawMany<{ batch_id: number; session_count: string; tested_fibers: string }>();
 
         for (const row of rows) {
+            const testedFibers = Number(row.tested_fibers);
             summaries.set(Number(row.batch_id), {
                 session_count: Number(row.session_count),
-                tested_fibers: Number(row.tested_fibers),
+                tested_fibers: testedFibers,
+                has_saved_data: testedFibers > 0,
             });
+        }
+
+        // Physical parameters and length / IOR readings are only stored once the tester saves them.
+        const withOtherData = await this.batchCableProfileRepository
+            .createQueryBuilder('bcp')
+            .select('DISTINCT bcp.batch_id', 'batch_id')
+            .where('bcp.deleted = :deleted', { deleted: false })
+            .andWhere('bcp.batch_id IN (:...batchIds)', { batchIds })
+            .andWhere(
+                new Brackets((qb) => {
+                    qb.where(
+                        'EXISTS (SELECT 1 FROM batch_physical_params bpp WHERE bpp.batch_cable_profile_id = bcp.id)',
+                    ).orWhere(
+                        'EXISTS (SELECT 1 FROM batch_cable_wavelength_testing bcwt WHERE bcwt.batch_cable_profile_id = bcp.id ' +
+                            'AND (bcwt.ior_value_in_nm IS NOT NULL OR bcwt.fiber_value IS NOT NULL))',
+                    );
+                }),
+            )
+            .getRawMany<{ batch_id: number }>();
+        for (const row of withOtherData) {
+            const summary = summaries.get(Number(row.batch_id));
+            if (summary) summary.has_saved_data = true;
         }
         return summaries;
     }
@@ -375,6 +500,27 @@ export class BatchesService {
 
     private isAdmin(actor: User | null): boolean {
         return actor?.userRole?.identifier === UserRoleIdentifier.IT_ADMIN;
+    }
+
+    /**
+     * Returns the editor's user id. Admins may change any field; the tester holding the batch may
+     * change everything except its number, status and plant.
+     */
+    private assertCanEdit(batch: Batch, actor: User | null, dto: UpdateBatchDto): number {
+        if (this.isAdmin(actor)) return actor!.id;
+        if (!actor?.id) throw new ForbiddenException('Authenticated user is required');
+        if (batch.assigned_to?.id !== actor.id) {
+            throw new ForbiddenException(
+                batch.assigned_to
+                    ? `${testerName(batch.assigned_to)} is testing batch "${batch.batch}". Open it from the QA dashboard to take it over.`
+                    : `Open batch "${batch.batch}" from the QA dashboard before changing it.`,
+            );
+        }
+        const blocked = ADMIN_ONLY_FIELDS.filter((field) => dto[field] !== undefined);
+        if (blocked.length > 0) {
+            throw new ForbiddenException(`Only an admin can change the batch's ${blocked.join(', ')}`);
+        }
+        return actor.id;
     }
 
     /** Returns the admin's user id. */
